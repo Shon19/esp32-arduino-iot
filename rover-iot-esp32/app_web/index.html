@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Rover IoT - Panel de control</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<style>
+  :root { --bg:#0f172a; --card:#1e293b; --txt:#e2e8f0; --sub:#94a3b8; --ok:#22c55e; --bad:#ef4444; --acc:#38bdf8; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,Segoe UI,Arial,sans-serif; background:var(--bg); color:var(--txt); }
+  header { padding:14px 18px; display:flex; justify-content:space-between; align-items:center; background:#020617; }
+  header h1 { font-size:18px; margin:0; }
+  #conexion { font-size:13px; padding:4px 10px; border-radius:20px; background:#334155; }
+  main { max-width:1000px; margin:auto; padding:14px; display:grid; gap:14px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(140px,1fr)); gap:12px; }
+  .card { background:var(--card); border-radius:14px; padding:14px; }
+  .card h3 { margin:0 0 6px; font-size:13px; color:var(--sub); font-weight:500; }
+  .valor { font-size:28px; font-weight:700; }
+  .unidad { font-size:14px; color:var(--sub); }
+  .barra { height:6px; background:#334155; border-radius:4px; margin-top:8px; overflow:hidden; }
+  .barra div { height:100%; background:var(--acc); width:0; transition:width .4s; }
+  #alarma.activa { background:var(--bad); }
+  #alarma.ok { background:#14532d; }
+  .fila { display:grid; grid-template-columns:1fr 1fr; gap:14px; }
+  @media (max-width:700px){ .fila { grid-template-columns:1fr; } }
+  .pad { display:grid; grid-template-columns:repeat(3,80px); grid-template-rows:repeat(3,70px); gap:8px; justify-content:center; margin-top:8px; }
+  .pad button { font-size:26px; border:none; border-radius:12px; background:#334155; color:var(--txt); cursor:pointer; user-select:none; touch-action:none; }
+  .pad button:active, .pad button.presionado { background:var(--acc); color:#020617; }
+  #btnStop { background:var(--bad); font-size:15px; font-weight:700; }
+  .switch { display:flex; gap:8px; margin:6px 0 12px; }
+  .switch button { flex:1; padding:10px; border:none; border-radius:10px; background:#334155; color:var(--txt); font-weight:600; cursor:pointer; }
+  .switch button.activo { background:var(--acc); color:#020617; }
+  label { display:block; font-size:13px; color:var(--sub); margin-top:10px; }
+  input[type=range] { width:100%; }
+  .info { font-size:12px; color:var(--sub); }
+  canvas { max-height:220px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>🚗 Rover IoT · Inspección Ambiental</h1>
+  <span id="conexion">Conectando…</span>
+</header>
+
+<main>
+  <!-- ======= INDICADORES DE SENSORES ======= -->
+  <section class="grid">
+    <div class="card"><h3>🌡️ Temperatura</h3><span class="valor" id="temperatura">--</span><span class="unidad"> °C</span></div>
+    <div class="card"><h3>💧 Humedad</h3><span class="valor" id="humedad">--</span><span class="unidad"> %</span></div>
+    <div class="card"><h3>📏 Distancia</h3><span class="valor" id="distancia_cm">--</span><span class="unidad"> cm</span>
+      <div class="barra"><div id="b_dist"></div></div></div>
+    <div class="card"><h3>💨 Gas / humo (MQ-2)</h3><span class="valor" id="nivel_gas">--</span><span class="unidad"> %</span>
+      <div class="barra"><div id="b_gas"></div></div></div>
+    <div class="card"><h3>☀️ Luz</h3><span class="valor" id="nivel_luz">--</span><span class="unidad"> %</span>
+      <div class="barra"><div id="b_luz"></div></div></div>
+    <div class="card" id="alarma"><h3>🚨 Estado</h3><span class="valor" id="estado_alarma">--</span>
+      <div class="info" id="movimiento">--</div></div>
+  </section>
+
+  <section class="fila">
+    <!-- ======= CONTROL ======= -->
+    <div class="card">
+      <h3>Modo de manejo</h3>
+      <div class="switch">
+        <button id="mManual" class="activo">🕹️ Manual</button>
+        <button id="mAuto">🤖 Autónomo</button>
+      </div>
+      <div class="pad">
+        <span></span><button data-cmd="ADELANTE">▲</button><span></span>
+        <button data-cmd="IZQUIERDA">◀</button><button id="btnStop" data-cmd="STOP">STOP</button><button data-cmd="DERECHA">▶</button>
+        <span></span><button data-cmd="ATRAS">▼</button><span></span>
+      </div>
+      <p class="info">Mantén presionada la flecha; al soltarla el rover se detiene. También puedes usar las flechas del teclado.</p>
+    </div>
+
+    <!-- ======= AJUSTES (APP -> ESP32) ======= -->
+    <div class="card">
+      <h3>Ajustes que se mandan al ESP32</h3>
+      <label>Velocidad de motores: <b id="v_velocidad">200</b> / 255</label>
+      <input type="range" id="velocidad" min="80" max="255" value="200">
+      <label>Umbral de alarma de gas: <b id="v_umbral_gas">40</b> %</label>
+      <input type="range" id="umbral_gas" min="5" max="100" value="40">
+      <label>Distancia para frenar / alarma: <b id="v_umbral_dist">20</b> cm</label>
+      <input type="range" id="umbral_dist" min="5" max="100" value="20">
+      <label>Encender faros con luz menor a: <b id="v_umbral_luz">30</b> %</label>
+      <input type="range" id="umbral_luz" min="0" max="100" value="30">
+      <p class="info" id="ip">IP del rover: --</p>
+      <p class="info" id="ultima">Última lectura: --</p>
+    </div>
+  </section>
+
+  <!-- ======= HISTORIAL ======= -->
+  <section class="card">
+    <h3>Historial (últimas 20 lecturas guardadas en la nube)</h3>
+    <canvas id="grafica"></canvas>
+  </section>
+</main>
+
+<script type="module">
+  import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+  import { getDatabase, ref, onValue, update, query, limitToLast } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+
+  // ====== 1. PEGA AQUI LA CONFIGURACION DE TU PROYECTO FIREBASE ======
+  const firebaseConfig = {
+    apiKey: "TU_API_KEY",
+    authDomain: "TU-PROYECTO.firebaseapp.com",
+    databaseURL: "https://TU-PROYECTO-default-rtdb.firebaseio.com",
+    projectId: "TU-PROYECTO",
+  };
+  // ===================================================================
+
+  const app = initializeApp(firebaseConfig);
+  const db = getDatabase(app);
+  const control = ref(db, "rover/control");
+  const $ = id => document.getElementById(id);
+
+  // ---------- Conexion ----------
+  onValue(ref(db, ".info/connected"), s => {
+    $("conexion").textContent = s.val() ? "🟢 En línea" : "🔴 Sin conexión";
+  });
+
+  // ---------- Datos en vivo ----------
+  onValue(ref(db, "rover/sensores"), snap => {
+    const d = snap.val(); if (!d) return;
+    $("temperatura").textContent = Number(d.temperatura).toFixed(1);
+    $("humedad").textContent = Math.round(d.humedad);
+    $("distancia_cm").textContent = d.distancia_cm;
+    $("nivel_gas").textContent = d.nivel_gas;
+    $("nivel_luz").textContent = d.nivel_luz;
+    $("b_dist").style.width = Math.min(100, d.distancia_cm / 2) + "%";
+    $("b_gas").style.width = d.nivel_gas + "%";
+    $("b_luz").style.width = d.nivel_luz + "%";
+    $("estado_alarma").textContent = d.estado_alarma ? "ALERTA" : "Normal";
+    $("alarma").className = "card " + (d.estado_alarma ? "activa" : "ok");
+    $("movimiento").textContent = `Modo ${d.modo} · ${d.movimiento}`;
+    $("ip").textContent = "IP del rover: " + (d.ip || "--");
+    if (d.ts) $("ultima").textContent = "Última lectura: " + new Date(d.ts * 1000).toLocaleString("es-MX");
+  });
+
+  // ---------- Ajustes guardados ----------
+  const ajustes = ["velocidad", "umbral_gas", "umbral_dist", "umbral_luz"];
+  onValue(control, snap => {
+    const c = snap.val() || {};
+    ajustes.forEach(k => { if (c[k] !== undefined) { $(k).value = c[k]; $("v_" + k).textContent = c[k]; } });
+    marcarModo(c.modo || "manual");
+  }, { onlyOnce: true });
+
+  ajustes.forEach(k => {
+    $(k).addEventListener("input", e => $("v_" + k).textContent = e.target.value);
+    $(k).addEventListener("change", e => update(control, { [k]: Number(e.target.value) }));
+  });
+
+  // ---------- Modo ----------
+  function marcarModo(m) {
+    $("mManual").classList.toggle("activo", m === "manual");
+    $("mAuto").classList.toggle("activo", m === "auto");
+  }
+  $("mManual").onclick = () => { marcarModo("manual"); update(control, { modo: "manual", comando: "STOP" }); };
+  $("mAuto").onclick   = () => { marcarModo("auto");   update(control, { modo: "auto" }); };
+
+  // ---------- Botones de direccion (mantener presionado) ----------
+  let ultimo = "";
+  function enviar(cmd) {
+    if (cmd === ultimo) return;
+    ultimo = cmd;
+    update(control, { comando: cmd, t: Date.now() });
+  }
+  document.querySelectorAll(".pad button").forEach(b => {
+    const cmd = b.dataset.cmd;
+    b.addEventListener("pointerdown", e => { e.preventDefault(); b.classList.add("presionado"); enviar(cmd); });
+    ["pointerup", "pointerleave", "pointercancel"].forEach(ev =>
+      b.addEventListener(ev, () => { if (b.classList.contains("presionado")) { b.classList.remove("presionado"); enviar("STOP"); } }));
+  });
+  const teclas = { ArrowUp: "ADELANTE", ArrowDown: "ATRAS", ArrowLeft: "IZQUIERDA", ArrowRight: "DERECHA", " ": "STOP" };
+  document.addEventListener("keydown", e => { if (teclas[e.key]) { e.preventDefault(); enviar(teclas[e.key]); } });
+  document.addEventListener("keyup", e => { if (teclas[e.key]) enviar("STOP"); });
+
+  // ---------- Grafica del historial ----------
+  const grafica = new Chart($("grafica"), {
+    type: "line",
+    data: { labels: [], datasets: [
+      { label: "Temperatura °C", data: [], borderColor: "#f97316", tension: .3 },
+      { label: "Humedad %", data: [], borderColor: "#38bdf8", tension: .3 },
+      { label: "Gas %", data: [], borderColor: "#ef4444", tension: .3 },
+      { label: "Luz %", data: [], borderColor: "#eab308", tension: .3 },
+    ]},
+    options: { responsive: true, plugins: { legend: { labels: { color: "#e2e8f0" } } },
+      scales: { x: { ticks: { color: "#94a3b8" } }, y: { ticks: { color: "#94a3b8" } } } }
+  });
+  onValue(query(ref(db, "rover/historial"), limitToLast(20)), snap => {
+    const filas = Object.values(snap.val() || {});
+    grafica.data.labels = filas.map(f => new Date(f.ts * 1000).toLocaleTimeString("es-MX", { hour: "2-digit", minute: "2-digit" }));
+    ["temperatura", "humedad", "nivel_gas", "nivel_luz"].forEach((k, i) => grafica.data.datasets[i].data = filas.map(f => f[k]));
+    grafica.update();
+  });
+</script>
+</body>
+</html>
